@@ -29,7 +29,7 @@ It is advised to have a default or explicit retention policy configured of at le
 
 The InfluxDB credentials stay on the server: the embedded barograph app reads its configuration and the pressure history from the plugin endpoints (see [Barograph App](#barograph-app)) - the former *selfRef* connection string (SignalK user and password) is no longer needed.
 
-If InfluxDB is not reachable when the plugin starts, the plugin state shows the reason and the barometer predictions continue without it. Data points that cannot be written are cached in the plugin data directory (up to 100 MB / 30 days) and replayed once InfluxDB accepts writes again; a filling cache is raised on the plugin state.
+If InfluxDB is not reachable when the plugin starts or later on, the plugin state shows the reason and the barometer predictions continue without it. The plugin checks InfluxDB again - the first time after half of the write interval, then doubling the wait up to ten times the write interval (30 s interval: 15 s, 30 s, 1 min, 2 min, 4 min, then every 5 min). Meanwhile the data points are cached in the plugin data directory (up to 100 MB / 30 days) and replayed once InfluxDB is back; a filling cache is raised on the plugin state. Points InfluxDB drops for good on the replay - older than the retention of the write bucket, or with a field type conflict - are not cached again.
 
 Use the write interval to configure data points **upload** interval to influx in seconds - read frequency is dependent on the path configuration (but will not below 1s) outlined in the next section.
 
