@@ -50,10 +50,12 @@ describe('plugin without influx', () => {
   function createApp(dataDir) {
     const app = {
       errors: [],
+      statuses: [],
       subscriptions: 0,
+      onDelta: null,
       debug: () => {},
       error: () => {},
-      setPluginStatus: () => {},
+      setPluginStatus: (status) => app.statuses.push(status),
       setPluginError: (error) => app.errors.push(error),
       getDataDirPath: () => dataDir,
       getSelfPath: () => undefined,
@@ -61,8 +63,9 @@ describe('plugin without influx', () => {
       savePluginOptions: (opts, callback) => callback && callback(),
       handleMessage: () => {},
       subscriptionmanager: {
-        subscribe: (subscription, unsubscribes) => {
+        subscribe: (subscription, unsubscribes, onError, onDelta) => {
           app.subscriptions += 1;
+          app.onDelta = onDelta;
           unsubscribes.push(() => {});
         },
       },
@@ -70,9 +73,41 @@ describe('plugin without influx', () => {
     return app;
   }
 
+  // influx stand-in: health passes while `healthy`, confirmed writes are recorded
+  async function influxServer(writeStatus = 204) {
+    const state = { healthy: true, health: 0, writes: [] };
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => {
+        if (req.url.startsWith('/health')) {
+          state.health += 1;
+          res.writeHead(state.healthy ? 200 : 503, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ name: 'influxdb', status: state.healthy ? 'pass' : 'fail', message: 'starting', checks: [] }));
+        } else if (writeStatus === 204) {
+          state.writes.push(...body.split('\n').filter((l) => l !== ''));
+          res.writeHead(204);
+          res.end();
+        } else {
+          res.writeHead(writeStatus, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ code: 'invalid', message: 'rejected' }));
+        }
+      });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    state.url = `http://127.0.0.1:${server.address().port}`;
+    state.close = () => new Promise((resolve) => server.close(resolve));
+    return state;
+  }
+
+  const delta = (value) => ({
+    updates: [{ $source: 'test.source', timestamp: new Date().toISOString(), values: [{ path: 'environment.outside.pressure', value }] }],
+  });
+
   async function waitFor(condition, timeout = 5000) {
     const deadline = Date.now() + timeout;
     while (!condition() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.ok(condition(), 'timed out waiting for the condition');
   }
 
   it('reports the failed influx connection and keeps publishing predictions', async () => {
@@ -97,7 +132,12 @@ describe('plugin without influx', () => {
     try {
       plugin.start(options(), () => {});
       await waitFor(() => app.errors.length > 0);
-      assert.match(app.errors[0], /^Failed to connect to Influx \(.+\) - publishing predictions only$/);
+      // the reason as error, what the plugin does meanwhile as status
+      assert.match(app.errors[0], /^Failed to connect to Influx \(.+\)$/);
+      await waitFor(() => /^Publishing predictions, caching data, next check in \d+s$/.test(app.statuses.at(-1)));
+      // retries update the status only - the same reason is reported once
+      await waitFor(() => app.statuses.filter((s) => /^Publishing predictions/.test(s)).length >= 2);
+      assert.equal(app.errors.length, 1);
     } finally {
       plugin.stop();
       fs.rmSync(dataDir, { recursive: true, force: true });
@@ -107,28 +147,77 @@ describe('plugin without influx', () => {
   it('raises a filling offline cache on the plugin state', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'signalk-barograph-'));
     // influx is healthy but rejects writes - the cache of 20 days exceeds half of the 30 days limit
-    const server = http.createServer((req, res) => {
-      if (req.url.startsWith('/health')) {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ name: 'influxdb', status: 'pass', checks: [] }));
-      } else {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ code: 'invalid', message: 'rejected' }));
-      }
-    });
-    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const url = `http://127.0.0.1:${server.address().port}`;
+    const server = await influxServer(400);
     const old = Date.now() - 20 * 24 * 60 * 60 * 1000;
-    fs.writeFileSync(path.join(dataDir, `${old}-0.cached.json`), '[]');
+    const cached = [{ name: 'pressure', tags: { environment: 'outside' }, fields: { value: '101325' }, time: old }];
+    fs.writeFileSync(path.join(dataDir, `${old}-0.cached.json`), JSON.stringify(cached));
     const app = createApp(dataDir);
     const plugin = pluginFactory(app);
     try {
-      plugin.start({ ...options(), influxUri: url }, () => {});
+      plugin.start({ ...options(), influxUri: server.url }, () => {});
       await waitFor(() => app.errors.length > 0);
       assert.match(app.errors[0], /^Influx writes failing - offline cache 1 file\(s\)/);
     } finally {
       plugin.stop();
-      await new Promise((resolve) => server.close(resolve));
+      await server.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('caches while influx is not available and replays once it is back, subscribed once', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'signalk-barograph-'));
+    const server = await influxServer();
+    server.healthy = false;
+    const app = createApp(dataDir);
+    const plugin = pluginFactory(app);
+    const cachedFiles = () => fs.readdirSync(dataDir).filter((f) => f.endsWith('.cached.json'));
+    try {
+      plugin.start({ ...options(), influxUri: server.url }, () => {});
+      await waitFor(() => app.errors.length > 0 && app.onDelta);
+      assert.match(app.errors[0], /^Failed to connect to Influx/);
+      app.onDelta(delta(101300));
+      await waitFor(() => cachedFiles().length > 0);
+      assert.deepEqual(server.writes, []);
+
+      server.healthy = true;
+      await waitFor(() => server.writes.some((l) => l.startsWith('pressure,') && l.includes('value=101300')));
+      await waitFor(() => cachedFiles().length === 0);
+      // the cache is shown until the next write interval after the replay
+      await waitFor(() => app.statuses[app.statuses.length - 1] === 'Started');
+      assert.equal(app.statuses[app.statuses.length - 1], 'Started');
+      // the error of the outage is cleared on the server (empty status) when influx is back
+      assert.ok(app.statuses.includes(''));
+      assert.equal(app.subscriptions, 1);
+
+      app.onDelta(delta(101310));
+      await waitFor(() => server.writes.some((l) => l.includes('value=101310')));
+    } finally {
+      plugin.stop();
+      await server.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('stops checking influx when stopped', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'signalk-barograph-'));
+    const server = await influxServer();
+    server.healthy = false;
+    const app = createApp(dataDir);
+    const plugin = pluginFactory(app);
+    try {
+      plugin.start({ ...options(), influxUri: server.url }, () => {});
+      await waitFor(() => app.errors.length > 0);
+      plugin.stop();
+      const errors = app.errors.length;
+      const checks = server.health;
+      server.healthy = true;
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      assert.equal(app.errors.length, errors);
+      assert.equal(server.health, checks);
+      assert.ok(!app.statuses.includes('Started'));
+    } finally {
+      plugin.stop();
+      await server.close();
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });
