@@ -14,20 +14,29 @@
     limitations under the License.
 */
 
-const { InfluxDB, Point } = require('@influxdata/influxdb-client')
+const { InfluxDB, Point, canRetryHttpCall, setLogger } = require('@influxdata/influxdb-client')
 const { HealthAPI } = require('@influxdata/influxdb-client-apis')
 const { DateTime } = require('luxon')
-const fs = require('fs') 
+const fs = require('fs')
 const path = require('path')
 const cache = require('./cache')
 const log = require("debug")("signalk-barograph:influx")
 
 const BatchSize = 5000
+const FirstRetry = 0.5      // first availability check after half of the write interval ...
+const MaxRetry = 10         // ... doubling up to ten times the write interval
 
 let cacheDir = ''
 let cacheBuffer = []        // points posted but not yet confirmed - cached on flush (plugin stop)
 let replaying = false
+const monitors = new WeakMap()  // influx client -> availability monitor (connect)
 
+// messages of the influx client go to the debug log instead of the console: a failed write is reported by post()
+// and its points are cached - 'Retry buffer closed with N items that were not written' would only repeat it
+const clientLog = (message, err) => log(`client: ${message}${err ? ` ${err.message || err}` : ''}`)
+setLogger({ error: clientLog, warn: clientLog })
+
+// keep posted points until they are confirmed or cached - post() buffers its points itself
 function buffer(metrics) {
     if (Array.isArray(metrics))
         metrics.forEach(m => cacheBuffer.push(m))
@@ -153,6 +162,108 @@ async function health (influxDB, callback) {
     return callback(influxDB, result)
 }
 
+// availability of influx - checked right away, then again while it is unavailable: the first retry after half of
+// the write interval (s), doubling up to ten times the write interval; a passing check stops the retries and replays
+// the cache (on start: the first confirmed post does), a write failing for availability reasons (network, timeout,
+// 404, 429, 5xx) starts them again.
+// While unavailable, post() caches the points right away - a plugin keeps posting on its write interval.
+// onState({ first, online, message, retry }) is called with the first result, on every change and on every failed
+// retry (retry: ms until the next check, 0 if there is none); stop() ends the checks, a pending check no longer reports.
+function connect (influxDB, config, interval, onState) {
+    const seconds = interval > 0 ? interval : 30
+    const monitor = {
+        online: false,
+        first: true,
+        stopped: false,
+        delay: 0,               // current retry delay in ms - reset once a write is confirmed
+        timer: undefined,
+        stop: () => {
+            monitor.stopped = true
+            clearTimeout(monitor.timer)
+            monitor.timer = undefined
+            if (influxDB)
+                monitors.delete(influxDB)
+        }
+    }
+
+    function report (message) {
+        if (monitor.stopped)
+            return
+        const state = { first: monitor.first, online: monitor.online, message: message || '', retry: monitor.timer ? monitor.delay : 0 }
+        monitor.first = false
+        try {
+            onState(state)
+        } catch (err) {
+            log(`Influx state handler failed: ${err.message}`)
+        }
+    }
+
+    function retry () {
+        monitor.delay = monitor.delay ? Math.min(2 * monitor.delay, MaxRetry * seconds * 1000) : FirstRetry * seconds * 1000
+        clearTimeout(monitor.timer)
+        monitor.timer = setTimeout(check, monitor.delay)
+        log(`Influx not available - next check in ${monitor.delay / 1000}s`)
+    }
+
+    function check () {
+        monitor.timer = undefined
+        return health(influxDB, (db, result) => {
+            if (monitor.stopped)
+                return
+            if (result && result.status === 'pass') {
+                const first = monitor.first
+                const changed = !monitor.online
+                monitor.online = true
+                if (changed)
+                    report()
+                // back after an outage: replay right away - on start the first confirmed post replays the cache,
+                // keeping the replay out of the busy server start
+                return first ? true : replay(influxDB, config)
+            }
+            monitor.online = false
+            // without a client the configuration is incomplete - checking again cannot help
+            if (influxDB)
+                retry()
+            report(result && result.message ? result.message : 'health check failed')
+        })
+    }
+
+    // a write failed for availability reasons - cache and check until influx is back
+    monitor.offline = (err) => {
+        if (monitor.stopped || !monitor.online)
+            return
+        monitor.online = false
+        retry()
+        report(err && err.message ? err.message : 'write failed')
+    }
+
+    if (influxDB)
+        monitors.set(influxDB, monitor)
+    check()
+    return monitor
+}
+
+// influx kept part of the write and dropped the rest for good (points beyond the retention of the bucket, field type
+// conflict, ...): v2 answers 422, v1.8 400, both 'partial write: ... dropped=N' - writing them again is dropped again
+function dropped (err) {
+    if (!err || (err.statusCode !== 400 && err.statusCode !== 422))
+        return false
+    return `${err.message || ''} ${err.body || ''}`.includes('partial write')
+}
+
+// a confirmed write resets the retry delay, an unavailable influx switches the monitor offline
+function confirmed (influxdb) {
+    const monitor = influxdb ? monitors.get(influxdb) : undefined
+    if (monitor)
+        monitor.delay = 0
+}
+
+function failed (influxdb, err) {
+    const monitor = influxdb ? monitors.get(influxdb) : undefined
+    if (monitor && canRetryHttpCall(err))
+        monitor.offline(err)
+}
+
 // rebuild a point read from the cache - tags and fields are kept as serialized (line protocol encoded),
 // so every tag and the field type survive the round trip; files written before 2026-11 carry 'timestamp'
 function revive (p) {
@@ -165,7 +276,8 @@ function revive (p) {
     return point
 }
 
-// write points - resolves once influx confirmed them, rejects otherwise
+// write points - resolves once influx confirmed them or dropped part of them for good, rejects otherwise
+// (no retention is assumed here - influx decides, the retention of the bucket may differ from any configuration)
 function write (influxdb, points, config) {
     // [Required] Organization | Empty for 1.8.x
     // [Required] Bucket | Database/Retention Policy
@@ -174,6 +286,13 @@ function write (influxdb, points, config) {
     writeAPI.useDefaultTags({id: config.id})
     points.forEach(p => writeAPI.writePoint(p))
     return writeAPI.close()
+        .catch(err => {
+            if (!dropped(err))
+                throw err
+            const count = /dropped=(\d+)/.exec(`${err.message || ''} ${err.body || ''}`)
+            log(`Influx dropped ${count ? count[1] : 'some'} of ${points.length} point(s), the others are written: ${err.message}`)
+        })
+        .then(() => confirmed(influxdb))
 }
 
 // replay cached files one by one - a file is only removed once all its points are confirmed
@@ -196,16 +315,26 @@ async function replay (influxdb, config) {
         return true
     } catch (err) {
         log(`Replay stopped, cached data kept: ${err.message}`)
+        failed(influxdb, err)
         return false
     } finally {
         replaying = false
     }
 }
 
-// post points - confirmed points trigger the replay of the cache, failed points are cached
+// post points - confirmed points trigger the replay of the cache, failed points are cached;
+// the points stay buffered until confirmed or cached (flushed on plugin stop)
 function post (influxdb, metrics, config) {
     if (!Array.isArray(metrics) || metrics.length === 0)
         return Promise.resolve(true)
+    buffer(metrics)
+    // influx not available (connect) - cached right away, replayed once a check passes
+    const monitor = influxdb ? monitors.get(influxdb) : undefined
+    if (!influxdb || (monitor && !monitor.online)) {
+        if (cache.push(metrics, config.cacheDir))
+            release(metrics)
+        return Promise.resolve(false)
+    }
     const measurements = {}
     metrics.forEach(p => {
         measurements[p.name] = (measurements[p.name] ? measurements[p.name]+1 : 1)
@@ -221,6 +350,7 @@ function post (influxdb, metrics, config) {
             // cache exactly the failed points - other posts may still be in flight
             if (cache.push(metrics, config.cacheDir))
                 release(metrics)
+            failed(influxdb, err)
             return false
         })
 }
@@ -394,13 +524,13 @@ function format (path, values, timestamp, skSource) {
 
 module.exports = {
     login,      // login to InfluxDB
-    health,     // check InfluxDB health
+    health,     // check InfluxDB health once
+    connect,    // check InfluxDB health and retry while unavailable
     config,     // create default configuration
     reconfig,   // modify config  record
     match,      // find dynamics path matching actual config path
     check,      // check if config file exists
     save,       // save configuration to file
-    buffer,     // keep posted points until confirmed
     flush,      // flush the buffer to cache
     post,       // post to InfluxDB, cache on failure, replay cache on success
     replay,     // replay cached files to InfluxDB
