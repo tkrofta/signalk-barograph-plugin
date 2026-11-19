@@ -107,6 +107,7 @@ module.exports = function (app) {
     let forecastReason = null   // last logged reason of the forecast trace availability
     let generation = 0          // ... and against a check of a previous start completing after a restart
     let reported = ''           // last plugin status set from the offline cache
+    let influxError = ''        // last influx error reported - once per outage and reason
 
     // plugin status from the offline cache: pending files are shown, a filling cache is raised as error
     function reportCache() {
@@ -148,14 +149,17 @@ module.exports = function (app) {
         return timestamp
     }
 
-    function subscribe(influxDB, result, started) {
+    // influx availability (influx.connect): subscribed once on the first result, whether influx is available or not -
+    // while it is not, the data is cached and checked again, predictions are published in any case
+    function onInflux(influxDB, state, started) {
         if (!running || started!==generation) {
             log('Plugin stopped before influx health check completed - not subscribing')
-            return false
+            return
         }
-        // influx is checked once on start: if it fails, the plugin is set to error and keeps publishing predictions
-        influxConfig.online = (result && result.status === 'pass')
-        if (influxConfig.online)
+        influxConfig.online = state.online
+        if (state.first)
+            subscribe(influxDB)
+        if (state.online) {
             log({
                 organization: influxConfig.organization,
                 buckets: {
@@ -163,6 +167,28 @@ module.exports = function (app) {
                     read: influxConfig.read
                 }
             })
+            // back after an outage: an empty status removes the plugin state on the server, incl. the last error
+            if (influxError)
+                app.setPluginStatus('')
+            reported = ''
+            influxError = ''
+            reportCache()
+            log(state.first ? 'Plugin started' : 'Influx available again')
+        } else {
+            // the reason as plugin error (kept by the server as last error), what the plugin does meanwhile as status;
+            // the exact reason helps when checking the plugins after a server restart
+            const error = `Failed to connect to Influx${state.message ? ` (${state.message})` : ''}`
+            const status = `Publishing predictions, caching data${state.retry ? `, next check in ${Math.round(state.retry/1000)}s` : ''}`
+            if (error!==influxError)
+                app.setPluginError(error)
+            influxError = error
+            reported = ''
+            app.setPluginStatus(status)
+            log(`${error} - ${status}`)
+        }
+    }
+
+    function subscribe(influxDB) {
         //configure paths
         if (influxConfig.paths.length===0) {
             influxConfig.paths = minimalPaths()
@@ -192,12 +218,11 @@ module.exports = function (app) {
                 sendMeta(preload.meta)
         }
         app.setPluginStatus('Initialized');
-        // ready to push data
+        // ready to push data - cached by influx.post while influx is not available
         timerId = setInterval(() => {
-            if (influxConfig.online && metrics.length !== 0) {
+            if (metrics.length !== 0) {
                 log(`Sending ${metrics.length} data points to be uploaded to influx`)
                 influx.post(influxDB, metrics, influxConfig)
-                influx.buffer(metrics)
                 metrics = []
             }
             if (influxConfig.online)
@@ -245,7 +270,7 @@ module.exports = function (app) {
                     else if (barometer.isSubscribed(u.values[0].path))
                         // fix: subscription is on the original path
                         barometer.onDeltaUpdate(u)
-                    if (influxConfig.online && path.includes('environment'))
+                    if (path.includes('environment'))
                     {
                         const metric = influx.format(path, values, timestamp, source(u))
                         if (metric!==null)
@@ -254,17 +279,6 @@ module.exports = function (app) {
                 })
             }
         );
-        if (influxConfig.online) {
-            reported = ''
-            reportCache()
-            log('Plugin started');
-        } else {
-            // the exact reason helps when checking the plugins after a server restart
-            const reason = result && result.message ? ` (${result.message})` : ''
-            app.setPluginError(`Failed to connect to Influx${reason} - publishing predictions only`);
-            log(`Influx not available${reason} - publishing predictions only`);
-        }
-        return influxConfig.online
     }
 
     plugin.start = function (options, restartPlugin) {
@@ -275,6 +289,7 @@ module.exports = function (app) {
         const started = ++generation
 
         metrics = []
+        influxError = ''
         pathConfig = {}
         valueConfig = {}
         influxConfig = { initialized: false, online: false, trends: {}, forecastTimes: {} }
@@ -311,13 +326,17 @@ module.exports = function (app) {
         }, influxConfig.cacheDir)
         influxConfig.client = influxDB
         influxConfig.initialized = true
-        influx.health(influxDB, (db, result) => subscribe(db, result, started))
+        // checked again while influx is not available: from half of the write interval, doubling up to ten times
+        influxConfig.monitor = influx.connect(influxDB, influxConfig, influxConfig.loadFrequency,
+            (state) => onInflux(influxDB, state, started))
 
         log('Plugin initialized');
     };
 
     plugin.stop = function () {
         running = false
+        if (influxConfig.monitor)
+            influxConfig.monitor.stop()
         unsubscribes.forEach(f => f());
         unsubscribes = [];
         clearInterval(timerId)
