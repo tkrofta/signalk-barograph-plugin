@@ -25,3 +25,6 @@ Public Release
 - Logging via the `signalk-barograph` debug log.
 - Forecast trace in the barograph from the Open-Meteo plugin (`openmeteo-signalk`), if installed and enabled: past forecasts as captured from InfluxDB, the next 3 hours from its forecast endpoint - *Forecast trace* switch in the plugin configuration; `/history?series=forecast&source=` for the forecasts of one source.
 - History at about 720 points per timescale: one minute up to 12h, 2 minutes at 24h; beyond the write retention not below the 5 minute values of the read bucket.
+
+### Update
+- npm release via trusted publishing (OIDC) instead of an npm token; the release runs the tests before publishing.
