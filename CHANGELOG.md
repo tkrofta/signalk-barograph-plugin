@@ -1,5 +1,13 @@
 # Change Log
 
+## [1.1.0]
+
+### Feature
+- *Read Bucket Field* setting: the field of the downsampled pressure in the read bucket, `average` by default - e.g. `value` for a downsampling task that keeps the field name; the history beyond the write retention stayed empty for such a task. Raised in issue #5.
+
+### Docs
+- README: troubleshooting for *Module "signalk_barograph" is not available* after an update (app files of the previous version cached in the browser).
+
 ## [1.0.0]
 Public Release
 

@@ -76,7 +76,7 @@ Additional paths can be configured in order to make more environmental data avai
 
 The barograph is embedded in the SignalK admin UI (*Webapps → Barograph*): a barometer dial with the current pressure and a set hand at the start of the trend period, the barograph trace for 3h, 12h, 24h, 48h or 72h, the trend and the predictions. Unit (hPa, mbar, kPa, inHg, mmHg, atm, Pa), sea level reduction and trace smoothing are set per browser.
 
-Up to the *Write Bucket Retention* the history is read from the write bucket, beyond it from the read bucket (field `average`, e.g. downsampled by an InfluxDB task) - without a separate read bucket the write bucket is used for every timescale.
+Up to the *Write Bucket Retention* the history is read from the write bucket, beyond it from the read bucket (e.g. downsampled by an InfluxDB task to 5 minute values) - without a separate read bucket the write bucket is used for every timescale. *Read Bucket Field* names the field the downsampling task writes: `average` by default, `value` for a task that keeps the field name of the write bucket.
 
 **Forecast trace** - with the [Open-Meteo plugin](https://github.com/inspired-technologies/signalk-openmeteo-plugin) (`openmeteo-signalk`) installed and enabled, the barograph shows its pressure forecast as a second, dashed trace: the forecasts captured at the time and position from InfluxDB (`environment.forecast.pressure`, stored at the time they are valid for, of the first Open-Meteo model only) and the next 3 hours from the forecast endpoint of the Open-Meteo plugin. Both apply to the station elevation (`navigation.gnss.antennaAltitude`), like the barometer. The trace is switched off with *Forecast trace* in the plugin configuration and is inactive without the Open-Meteo plugin.
 

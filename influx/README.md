@@ -9,8 +9,10 @@ Development samples only - InfluxDB v2, not part of the npm package and not requ
     means of the last hour as field `forecast`
 
   Tags (incl. `source` and `id`) are kept. Beyond the write retention the barograph
-  reads the field `average` - for the past forecasts in the read bucket the forecast
-  block has to write `average` as well (the `environment` tag keeps the series apart).
+  reads the field set as *Read Bucket Field* (default `average`) - for the past forecasts
+  in the read bucket the forecast block has to write that field as well (the
+  `environment` tag keeps the series apart). A task keeping the field name `value`
+  works with *Read Bucket Field* `value`.
 
   Bucket names, organisation and the `writeToken` secret are those of the dev server -
   adapt them before importing the task elsewhere.
