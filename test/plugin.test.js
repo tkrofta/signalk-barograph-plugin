@@ -150,9 +150,9 @@ describe('plugin without influx', () => {
     }
   });
 
-  it('raises a filling offline cache on the plugin state', async () => {
+  it('raises failing writes of the offline cache on the plugin state', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'signalk-barograph-'));
-    // influx is healthy but rejects writes - the cache of 20 days exceeds half of the 30 days limit
+    // influx is healthy but rejects writes - the replay of the cache fails
     const server = await influxServer(400);
     const old = Date.now() - 20 * 24 * 60 * 60 * 1000;
     const cached = [{ name: 'pressure', tags: { environment: 'outside' }, fields: { value: '101325' }, time: old }];
@@ -172,7 +172,7 @@ describe('plugin without influx', () => {
 
   it('replays an old cache after a long stop without raising an error', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'signalk-barograph-'));
-    // points flushed on the last stop, 20 days ago - beyond half of the age limit, influx is available
+    // points flushed on the last stop, 20 days ago - influx is available
     const server = await influxServer();
     const old = Date.now() - 20 * 24 * 60 * 60 * 1000;
     const cached = [{ name: 'pressure', tags: { environment: 'outside' }, fields: { value: '101325' }, time: old }];
@@ -182,12 +182,13 @@ describe('plugin without influx', () => {
     const plugin = pluginFactory(app);
     try {
       plugin.start({ ...options(), influxUri: server.url }, () => {});
-      await waitFor(() => app.statuses.some((s) => /^Started - replaying offline cache 1 file\(s\)/.test(s)));
       // replayed with the first write interval, although no data arrived meanwhile
       await waitFor(() => cachedFiles().length === 0);
       assert.ok(server.writes.some((l) => l.startsWith('pressure,') && l.endsWith(` ${old}`)));
       await waitFor(() => app.statuses.at(-1) === 'Started');
       assert.deepEqual(app.errors, []);
+      // a small cache is not worth a note on the plugin state - shown from a tenth of the size limit
+      assert.ok(!app.statuses.some((s) => /offline cache/.test(s)), app.statuses.join(' | '));
     } finally {
       plugin.stop();
       await server.close();
@@ -211,7 +212,7 @@ describe('plugin without influx', () => {
       const failedAt = app.statuses.length;
 
       server.writeStatus = 204;
-      await waitFor(() => app.statuses.at(-1) === 'Started');
+      await waitFor(() => app.statuses.length >= failedAt + 2);
       // the error kept by the server as last error is removed with an empty status before 'Started'
       assert.deepEqual(app.statuses.slice(failedAt), ['', 'Started']);
       assert.equal(app.errors.length, 1);
