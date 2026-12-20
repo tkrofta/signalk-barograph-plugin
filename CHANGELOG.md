@@ -5,6 +5,10 @@
 ### Feature
 - *Read Bucket Field* setting: the field of the downsampled pressure in the read bucket, `average` by default - e.g. `value` for a downsampling task that keeps the field name; the history beyond the write retention stayed empty for such a task. Raised in issue #5.
 
+### Fix
+- Offline cache error cleared once the cache is replayed - the server kept it as last error next to the status `Started`.
+- No error for a cache that is being replayed, however old or large: after a long stop the points cached on the last stop were raised as *Influx writes failing* right after the start, with InfluxDB available. The error is raised while writes or the replay fail, or once data had to be dropped; without data in a write interval the cache is replayed all the same.
+
 ### Docs
 - README: troubleshooting for *Module "signalk_barograph" is not available* after an update (app files of the previous version cached in the browser).
 
