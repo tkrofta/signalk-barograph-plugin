@@ -88,6 +88,8 @@ Up to the *Write Bucket Retention* the history is read from the write bucket, be
 
 Both are described in the admin UI under *Documentation → OpenAPI*.
 
+**Troubleshooting** - *Error loading component: Module "signalk_barograph" is not available* after an install or update, while a private browser window shows the app: the browser still holds the app files of a previous version. Clear the data of the server's site in the browser (DevTools → *Application* → *Clear site data*, or the site settings next to the address) and reload the admin UI.
+
 ## Screen Samples
 
 A working example of a full configuration file can be found __[here](./samples/pathconfig.json)__.
