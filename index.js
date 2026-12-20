@@ -165,7 +165,8 @@ module.exports = function (app) {
                 buckets: {
                     write: influxConfig.bucket,
                     read: influxConfig.read
-                }
+                },
+                readField: influxConfig.readField
             })
             // back after an outage: an empty status removes the plugin state on the server, incl. the last error
             if (influxError)
@@ -307,6 +308,7 @@ module.exports = function (app) {
         influxConfig.organization = (options.influxOrg ? options.influxOrg : '')
         influxConfig.bucket = (options.influxBucket ? options.influxBucket : '')
         influxConfig.read = (options.influxRead ? options.influxRead : (options.influxBucket ? options.influxBucket : ''))
+        influxConfig.readField = (typeof options.readField === 'string' && options.readField.trim() ? options.readField.trim() : 'average')
         influxConfig.retention = (options.writeRetention ? options.writeRetention : 3)
         influxConfig.loadFrequency = (options.loadFrequency ? options.loadFrequency : 30)
         influxConfig.id = app.getSelfPath('mmsi') ? app.getSelfPath('mmsi') : app.getSelfPath('uuid')
@@ -478,6 +480,12 @@ module.exports = function (app) {
                 type: 'string',
                 title: 'InfluxDB Read Bucket',
                 description: 'v2.x: [bucket]; v1.11.x: [database/retentionpolicy]',
+            },
+        "readField": {
+                type: 'string',
+                title: 'Read Bucket Field',
+                description: 'field of the downsampled pressure in the read bucket, as written by the downsampling task - eg. value for a task keeping the field name',
+                default: 'average'
             },
         "pathConfig": {
                 type: 'string',

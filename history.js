@@ -15,7 +15,7 @@
 
     Pressure history for the barograph app - queried on the server, so the influx credentials never reach the browser.
     - up to the write retention the write bucket is used (field as written by the plugin),
-      beyond it the read bucket (downsampled field 'average') - unless both are the same bucket
+      beyond it the read bucket (downsampled field, 'average' unless configured) - unless both are the same bucket
     - Influx 2.x (organisation configured): Flux; Influx 1.8 (no organisation): InfluxQL
     - optionally limited to one $source (tag 'source'), eg. the forecasts of one Open-Meteo model
 */
@@ -25,7 +25,7 @@ const log = require('debug')('signalk-barograph:history')
 const TIMESCALES = [3, 12, 24, 48, 72]      // hours offered by the app
 const MAX_HOURS = 72
 const POINTS = 720                          // target number of points per timescale
-const DOWNSAMPLED = 'average'               // field of the downsampled read bucket
+const DOWNSAMPLED = 'average'               // default field of the downsampled read bucket - option readField
 const DOWNSAMPLED_STEP = 300                // seconds - the read bucket holds 5 minute values (downsampling task)
 
 // influx series of a SignalK path - same mapping as influx.format()
@@ -58,11 +58,17 @@ function hoursOf(value) {
     return Math.min(MAX_HOURS, Math.ceil(hours))
 }
 
+// field of the read bucket - as written by the downsampling task, eg. 'value' for a task keeping the field name
+function readField(config) {
+    const field = typeof config.readField === 'string' ? config.readField.trim() : ''
+    return field || DOWNSAMPLED
+}
+
 // bucket and field for a timescale
 function source(config, hours, field) {
     const retention = Number(config.retention) || 3
     const downsampled = hours > retention && config.read && config.read !== config.bucket
-    return downsampled ? { bucket: config.read, field: DOWNSAMPLED, type: 'read' } : { bucket: config.bucket, field, type: 'write' }
+    return downsampled ? { bucket: config.read, field: readField(config), type: 'read' } : { bucket: config.bucket, field, type: 'write' }
 }
 
 // $source as written by the plugin, eg. 'openmeteo-signalk.icon_seamless' or 'n2k.115'
