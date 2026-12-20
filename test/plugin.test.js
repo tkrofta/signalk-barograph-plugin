@@ -79,9 +79,9 @@ describe('plugin without influx', () => {
     return app;
   }
 
-  // influx stand-in: health passes while `healthy`, confirmed writes are recorded
+  // influx stand-in: health passes while `healthy`, confirmed writes are recorded, other `writeStatus` reject them
   async function influxServer(writeStatus = 204) {
-    const state = { healthy: true, health: 0, writes: [] };
+    const state = { healthy: true, health: 0, writes: [], writeStatus };
     const server = http.createServer((req, res) => {
       let body = '';
       req.on('data', (chunk) => { body += chunk; });
@@ -90,12 +90,12 @@ describe('plugin without influx', () => {
           state.health += 1;
           res.writeHead(state.healthy ? 200 : 503, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ name: 'influxdb', status: state.healthy ? 'pass' : 'fail', message: 'starting', checks: [] }));
-        } else if (writeStatus === 204) {
+        } else if (state.writeStatus === 204) {
           state.writes.push(...body.split('\n').filter((l) => l !== ''));
           res.writeHead(204);
           res.end();
         } else {
-          res.writeHead(writeStatus, { 'Content-Type': 'application/json' });
+          res.writeHead(state.writeStatus, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ code: 'invalid', message: 'rejected' }));
         }
       });
@@ -163,6 +163,58 @@ describe('plugin without influx', () => {
       plugin.start({ ...options(), influxUri: server.url }, () => {});
       await waitFor(() => app.errors.length > 0);
       assert.match(app.errors[0], /^Influx writes failing - offline cache 1 file\(s\)/);
+    } finally {
+      plugin.stop();
+      await server.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('replays an old cache after a long stop without raising an error', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'signalk-barograph-'));
+    // points flushed on the last stop, 20 days ago - beyond half of the age limit, influx is available
+    const server = await influxServer();
+    const old = Date.now() - 20 * 24 * 60 * 60 * 1000;
+    const cached = [{ name: 'pressure', tags: { environment: 'outside' }, fields: { value: '101325' }, time: old }];
+    fs.writeFileSync(path.join(dataDir, `${old}-0.cached.json`), JSON.stringify(cached));
+    const cachedFiles = () => fs.readdirSync(dataDir).filter((f) => f.endsWith('.cached.json'));
+    const app = createApp(dataDir);
+    const plugin = pluginFactory(app);
+    try {
+      plugin.start({ ...options(), influxUri: server.url }, () => {});
+      await waitFor(() => app.statuses.some((s) => /^Started - replaying offline cache 1 file\(s\)/.test(s)));
+      // replayed with the first write interval, although no data arrived meanwhile
+      await waitFor(() => cachedFiles().length === 0);
+      assert.ok(server.writes.some((l) => l.startsWith('pressure,') && l.endsWith(` ${old}`)));
+      await waitFor(() => app.statuses.at(-1) === 'Started');
+      assert.deepEqual(app.errors, []);
+    } finally {
+      plugin.stop();
+      await server.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('clears the error of failing writes once the cache is replayed', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'signalk-barograph-'));
+    // influx is healthy, but rejects the writes at first - the replay fails
+    const server = await influxServer(400);
+    const now = Date.now();
+    const cached = [{ name: 'pressure', tags: { environment: 'outside' }, fields: { value: '101325' }, time: now }];
+    fs.writeFileSync(path.join(dataDir, `${now}-0.cached.json`), JSON.stringify(cached));
+    const app = createApp(dataDir);
+    const plugin = pluginFactory(app);
+    try {
+      plugin.start({ ...options(), influxUri: server.url }, () => {});
+      await waitFor(() => app.errors.length > 0);
+      assert.match(app.errors[0], /^Influx writes failing - offline cache 1 file\(s\)/);
+      const failedAt = app.statuses.length;
+
+      server.writeStatus = 204;
+      await waitFor(() => app.statuses.at(-1) === 'Started');
+      // the error kept by the server as last error is removed with an empty status before 'Started'
+      assert.deepEqual(app.statuses.slice(failedAt), ['', 'Started']);
+      assert.equal(app.errors.length, 1);
     } finally {
       plugin.stop();
       await server.close();
