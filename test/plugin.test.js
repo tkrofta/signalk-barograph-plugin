@@ -37,6 +37,12 @@ describe('plugin', () => {
     assert.ok(plugin.id);
   });
 
+  it('offers the field of the read bucket, average by default', () => {
+    const schema = typeof plugin.schema === 'function' ? plugin.schema() : plugin.schema;
+    assert.equal(schema.properties.readField.type, 'string');
+    assert.equal(schema.properties.readField.default, 'average');
+  });
+
   it('starts and stops without error', () => {
     plugin.start({ influxUri: unreachable, influxToken: 'token' }, () => {});
     plugin.stop();

@@ -30,6 +30,20 @@ describe('history queries', () => {
     assert.match(history.fluxQuery({ ...v2, read: 'raw' }, 'environment.outside.pressure', 72), /from\(bucket: "raw"\).*"_field"\] == "value"/);
   });
 
+  it('reads the configured field from the read bucket', () => {
+    // eg. a downsampling task keeping the field name 'value'
+    const value = { ...v2, readField: ' value ' };
+    assert.match(history.fluxQuery(value, 'environment.outside.pressure', 48), /from\(bucket: "downsampled"\).*r\["_field"\] == "value"/);
+    assert.match(history.influxQL({ ...v1, readField: 'value' }, 'environment.outside.pressure', 72).q, /^SELECT mean\("value"\) FROM "signalk"."weekly"."pressure"/);
+    // the write bucket keeps the written field
+    assert.match(history.fluxQuery(value, 'environment.outside.pressure', 3), /from\(bucket: "raw"\).*r\["_field"\] == "value"/);
+    // empty or invalid settings fall back to 'average', odd names are escaped
+    for (const readField of ['', '  ', undefined, null, 42])
+      assert.match(history.fluxQuery({ ...v2, readField }, 'environment.outside.pressure', 48), /r\["_field"\] == "average"/);
+    assert.ok(history.fluxQuery({ ...v2, readField: 'a"b' }, 'environment.outside.pressure', 48).includes('r["_field"] == "a\\"b"'));
+    assert.ok(history.influxQL({ ...v1, readField: 'a"b' }, 'environment.outside.pressure', 72).q.includes('mean("a\\"b")'));
+  });
+
   it('escapes values in Flux and InfluxQL', () => {
     const odd = { ...v2, id: 'a"b' };
     assert.ok(history.fluxQuery(odd, 'environment.outside.pressure', 3).includes('r["id"] == "a\\"b"'));
