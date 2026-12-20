@@ -8,14 +8,16 @@
     - unreadable files are removed - they only hold a single batch (one write interval)
     - the cache is bounded by size and age, the oldest files are pruned first
     - the directory is scanned once, then tracked in memory - usage() is cheap enough for every write interval
+    - usage() reports the cache from a tenth of the size limit - a few small files (eg. flushed on a stop) are not
+      worth a note on the plugin state
 */
 const fs = require('fs')
 const path = require('path')
 const REQUEUED = '.cached.json'
 const TEMPORARY = '.tmp'
-const MAX_BYTES = 100 * 1024 * 1024         // 100 MB
+const MAX_BYTES = 500 * 1024 * 1024         // 500 MB - SD cards of current Raspberry Pis have room for it
 const MAX_AGE = 30 * 24 * 60 * 60 * 1000    // 30 days
-const WARNING = 0.5                         // usage() warns from half of either limit
+const REPORT = 0.1                          // usage() reports from a tenth of the size limit (50 MB)
 const log = require('debug')('signalk-barograph:cache')
 
 let sequence = 0
@@ -171,17 +173,16 @@ function send (filenames, cacheDir) {
 	return input
 }
 
-// cache usage for the plugin status: warning from half of either limit or once data had to be pruned
+// cache usage for the plugin status: warning (worth reporting) from a tenth of the size limit or once data had to be
+// pruned - the age alone is no reason, files beyond the age limit are pruned
 function usage (cacheDir, limits = {}) {
 	const maxBytes = limits.maxBytes !== undefined ? limits.maxBytes : MAX_BYTES
-	const maxAge = limits.maxAge !== undefined ? limits.maxAge : MAX_AGE
 	if (!cacheDir || !fs.existsSync(cacheDir))
 		return { files: 0, bytes: 0, oldest: null, pruned: 0, warning: false, message: '' }
 	const entry = scan(cacheDir)
 	const first = entry.files.keys().next().value
 	const oldest = first !== undefined ? createdAt(first) : null
-	const age = oldest !== null ? Date.now() - oldest : 0
-	const warning = entry.pruned > 0 || entry.bytes >= WARNING * maxBytes || age >= WARNING * maxAge
+	const warning = entry.pruned > 0 || entry.bytes >= REPORT * maxBytes
 	const mb = (entry.bytes / 1024 / 1024).toFixed(1)
 	let message = ''
 	if (entry.files.size > 0) {

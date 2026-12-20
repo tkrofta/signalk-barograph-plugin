@@ -105,7 +105,7 @@ describe('offline cache', () => {
     }
   });
 
-  it('reports the usage and warns from half of a limit or after pruning', () => {
+  it('reports the usage and warns from a tenth of the size limit or after pruning', () => {
     const dir = createDataDir();
     try {
       assert.deepEqual(cache.usage(dir), { files: 0, bytes: 0, oldest: null, pruned: 0, warning: false, message: '' });
@@ -113,9 +113,11 @@ describe('offline cache', () => {
       const small = cache.usage(dir);
       assert.equal(small.files, 1);
       assert.equal(small.warning, false);
-      assert.match(small.message, /^1 file\(s\), 0\.0 of 100 MB cached since /);
-      assert.equal(cache.usage(dir, { maxBytes: 2 * small.bytes }).warning, true);
-      assert.equal(cache.usage(dir, { maxAge: 0 }).warning, true);
+      assert.match(small.message, /^1 file\(s\), 0\.0 of 500 MB cached since /);
+      assert.equal(cache.usage(dir, { maxBytes: 9 * small.bytes }).warning, true);
+      assert.equal(cache.usage(dir, { maxBytes: 11 * small.bytes }).warning, false);
+      // an old cache alone is no reason - files beyond the age limit are pruned
+      assert.equal(cache.usage(dir, { maxAge: 0 }).warning, false);
 
       // dropped data is reported until the cache has been replayed completely
       cache.push(new Array(100).fill(2), dir, { maxBytes: small.bytes });
