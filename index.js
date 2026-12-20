@@ -107,17 +107,27 @@ module.exports = function (app) {
     let forecastReason = null   // last logged reason of the forecast trace availability
     let generation = 0          // ... and against a check of a previous start completing after a restart
     let reported = ''           // last plugin status set from the offline cache
+    let reportedError = false   // ... raised as plugin error
     let influxError = ''        // last influx error reported - once per outage and reason
 
-    // plugin status from the offline cache: pending files are shown, a filling cache is raised as error
-    function reportCache() {
+    // plugin status from the offline cache, while influx is available: pending files are shown as status - a cache
+    // being replayed is no error, however old or large (eg. after a long stop); raised as error only while writes or
+    // the replay fail (written: false) or once data had to be dropped. A resolved error is removed with an empty
+    // status first - the server keeps the last error next to any later status.
+    function reportCache(written = true) {
         const state = cache.usage(influxConfig.cacheDir)
-        const message = state.files===0 ? 'Started' :
-            (state.warning ? `Influx writes failing - offline cache ${state.message}` : `Started - offline cache ${state.message}`)
+        const failing = written===false
+        const error = failing || state.pruned > 0
+        const message = failing ? `Influx writes failing${state.files > 0 ? ` - offline cache ${state.message}` : ''}` :
+            error ? `Offline cache ${state.message}` :
+            state.files===0 ? 'Started' : `Started - replaying offline cache ${state.message}`
         if (message===reported)
             return
+        if (reportedError && !error)
+            app.setPluginStatus('')
         reported = message
-        if (state.warning)
+        reportedError = error
+        if (error)
             app.setPluginError(message)
         else
             app.setPluginStatus(message)
@@ -168,10 +178,12 @@ module.exports = function (app) {
                 },
                 readField: influxConfig.readField
             })
-            // back after an outage: an empty status removes the plugin state on the server, incl. the last error
-            if (influxError)
+            // back after an outage: an empty status removes the plugin state on the server, incl. the last error -
+            // the cache is replayed meanwhile (on start with the first write interval) and shown as status
+            if (influxError || reportedError)
                 app.setPluginStatus('')
             reported = ''
+            reportedError = false
             influxError = ''
             reportCache()
             log(state.first ? 'Plugin started' : 'Influx available again')
@@ -184,6 +196,7 @@ module.exports = function (app) {
                 app.setPluginError(error)
             influxError = error
             reported = ''
+            reportedError = false
             app.setPluginStatus(status)
             log(`${error} - ${status}`)
         }
@@ -221,13 +234,20 @@ module.exports = function (app) {
         app.setPluginStatus('Initialized');
         // ready to push data - cached by influx.post while influx is not available
         timerId = setInterval(() => {
+            const started = generation
+            // confirmed writes replay the cache - without data in this interval it is replayed all the same
+            let sent = true
             if (metrics.length !== 0) {
                 log(`Sending ${metrics.length} data points to be uploaded to influx`)
-                influx.post(influxDB, metrics, influxConfig)
+                sent = influx.post(influxDB, metrics, influxConfig)
                 metrics = []
-            }
-            if (influxConfig.online)
-                reportCache()
+            } else if (influxConfig.online && cache.usage(influxConfig.cacheDir).files > 0)
+                sent = influx.replay(influxDB, influxConfig)
+            // the cache is reported once the writes and the replay of this interval are done
+            Promise.resolve(sent).then(written => {
+                if (running && started===generation && influxConfig.online)
+                    reportCache(written!==false)
+            })
             let updates = barometer.getTrendAndPredictions(2*influxConfig.loadFrequency*1000)
             if (updates.length>0)
                 sendDelta(updates)
