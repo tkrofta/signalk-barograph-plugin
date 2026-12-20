@@ -110,17 +110,17 @@ module.exports = function (app) {
     let reportedError = false   // ... raised as plugin error
     let influxError = ''        // last influx error reported - once per outage and reason
 
-    // plugin status from the offline cache, while influx is available: pending files are shown as status - a cache
-    // being replayed is no error, however old or large (eg. after a long stop); raised as error only while writes or
-    // the replay fail (written: false) or once data had to be dropped. A resolved error is removed with an empty
-    // status first - the server keeps the last error next to any later status.
+    // plugin status from the offline cache, while influx is available: a cache being replayed is shown as status from
+    // a tenth of its size limit (cache.usage warning) - no error, however old or large (eg. after a long stop); raised
+    // as error only while writes or the replay fail (written: false) or once data had to be dropped. A resolved error
+    // is removed with an empty status first - the server keeps the last error next to any later status.
     function reportCache(written = true) {
         const state = cache.usage(influxConfig.cacheDir)
         const failing = written===false
         const error = failing || state.pruned > 0
         const message = failing ? `Influx writes failing${state.files > 0 ? ` - offline cache ${state.message}` : ''}` :
             error ? `Offline cache ${state.message}` :
-            state.files===0 ? 'Started' : `Started - replaying offline cache ${state.message}`
+            state.files===0 || !state.warning ? 'Started' : `Started - replaying offline cache ${state.message}`
         if (message===reported)
             return
         if (reportedError && !error)
