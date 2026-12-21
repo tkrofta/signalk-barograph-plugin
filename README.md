@@ -9,7 +9,7 @@ SignalK Server plugin to record and visualize environmental data
 > **SignalK Server 2.24 or later** is required - the barograph app is built for the React 19 admin UI introduced with 2.24.
 > On SignalK Server **before 2.31** only **administrators** can view the barograph history: plugin endpoints are admin only on these versions; 2.31 and later open them to every logged-in user (read only).
 
-In order for this plugin to work you need to have InfluxDB available and configured - by using the latest __[JS client](https://influxdata.github.io/influxdb-client-js/influxdb-client.html)__ v2 API, the plugin supports both OSS version 1.8.4+ (32bit) and 2.0.x (64bit). Implementation may be in the same local network as SignalK server, hosted on docker or in the cloud.
+In order for this plugin to work you need to have InfluxDB available and configured - by using the latest __[JS client](https://influxdata.github.io/influxdb-client-js/influxdb-client.html)__ v2 API, the plugin supports both OSS version 1.8.4+ (32bit) and 2.0.x+ (64bit). Implementation may be in the same local network as SignalK server, hosted on docker or in the cloud.
 - InfluxDB v1.8 (no organisation configured): the barograph history is queried with InfluxQL
 - InfluxDB v2.x: the barograph history is queried with Flux
 
@@ -24,7 +24,7 @@ Install the plugin from the SignalK Server appstore and configure as outline bel
 | Organisation  | empty         | required        |
 | Bucket        | database/retentionpolicy | bucket          |
 
-It is advised to have a default or explicit retention policy configured of at least 3h, better 6h.
+It is advised to have a default or explicit retention policy configured of at least 3h, better 6h - alongside a longer-term read bucket filled by a downsampling task. 
 *Note: Pointing to influxDB as http://localhost:8086 caused unreliable connection issues during test - you may want to use a fixed ip address instead.*
 
 The InfluxDB credentials stay on the server: the embedded barograph app reads its configuration and the pressure history from the plugin endpoints (see [Barograph App](#barograph-app)) - the former *selfRef* connection string (SignalK user and password) is no longer needed.
@@ -35,7 +35,8 @@ Use the write interval to configure data points **upload** interval to influx in
 
 ### Sensor Configuration
 
-This plugin focuses on capturing environmental data using influx - it is not intended to and will not record other data points (likewise navigation, performance, propulsion, electrical, etc.) despite the configuration supports any appropriately configured SignalK path. For more similarily specialized plugins see [tbd]. On plugin start a configuration file will be created in the plugin data directory which can be tailored to the sensors installed and configured. It has been tested with 
+This plugin focuses on capturing environmental data using influx - it is not intended to and will not record other data points (likewise navigation, performance, propulsion, electrical, etc.) despite the configuration supports any appropriately configured SignalK path. For more similarily specialized plugins see __[SignalK Dashboard](https://www.npmjs.com/package/signalk-dashboard)__. On plugin start a configuration file will be created in the plugin data directory which can be tailored to the sensors installed and configured. It has been tested with 
+- __[signalk-ruuvitag-bluez](https://www.npmjs.com/package/signalk-ruuvitag-bluez)__
 - __[signalk-raspberry-pi-bme280](https://www.npmjs.com/package/signalk-raspberry-pi-bme280)__
 - __[Signal K Node server RuuviTag plugin](https://www.npmjs.com/package/signalk-ruuvitag-plugin)__
 
@@ -48,14 +49,13 @@ It is advised to have all paths connfigured underneith `environment` in a simila
 ### Paths Configuration
 In order for the plugin, the app and predictions to work at a minimum the following four paths shall be present:
 
-`{"path":"environment.outside.pressure","period":60000,"policy":"instant","minPeriod":30000,"trend":"pressure"}`
+`{"path":"environment.outside.pressure","policy":"instant","minPeriod":30000,"trend":"pressure"}`
 
-`{"path":"environment.outside.temperature","period":60000,"policy":"instant","minPeriod":30000,"trend":"temperature"}`
+`{"path":"environment.outside.temperature","policy":"instant","minPeriod":30000,"trend":"temperature"}`
 
-`{"path":"navigation.gnss.antennaAltitude","period":900000,"policy":"instant","minPeriod":30000,"trend":"altitude"}`
+`{"path":"navigation.gnss.antennaAltitude","policy":"instant","minPeriod":30000,"trend":"altitude"}`
 
 `{"path":"navigation.position","policy":"instant","trend":"position"}`
-
 
 Additional paths can be configured in order to make more environmental data available in influx for analysis and visualization, eg.
 
@@ -65,9 +65,9 @@ Additional paths can be configured in order to make more environmental data avai
 
 `{"path":"environment.forecast.time.sunset","period":900000,"policy":"fixed","convert":"dt|>influx"}`
 
-`{"path":"environment.inside.humidity","period":60000,"policy":"instant","minPeriod":30000}`
+`{"path":"environment.inside.humidity","policy":"instant","minPeriod":30000}`
 
-`{"path":"environment.outside.relativeHumidity","period":60000,"policy":"instant","minPeriod":30000,"config":"relativeHumidity|>humidity"}`
+`{"path":"environment.outside.relativeHumidity","policy":"instant","minPeriod":30000,"config":"relativeHumidity|>humidity"}`
 
 `{"path":"environment.forecast.humidity","period":900000,"policy":"fixed"}`
 
@@ -156,4 +156,4 @@ see [ChangeLog](./CHANGELOG.md)
 
 Copyright © 2026 Inspired Technologies. Rights Reserved.
 
-see also [Notice](./NOTICE.md)
+see also [Notice](./NOTICE)
