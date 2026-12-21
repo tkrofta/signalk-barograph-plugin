@@ -1,4 +1,5 @@
 [
+   {"path":"environment.outside.temperature","policy":"instant","minPeriod":1000,"trend":"temperature"},
    {"path":"environment.outside.pressure","policy":"instant","minPeriod":1000,"trend":"pressure"},
    {"path":"environment.wind.directionTrue","period":10000,"policy":"fixed","trend":"winddir","config":"wind.directionTrue|>outside.wind.direction"},
    {"path":"environment.outside.wind.direction","policy":"instant","minPeriod":1000,"trend":"winddir"},

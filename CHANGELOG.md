@@ -1,5 +1,10 @@
 # Change Log
 
+## [1.1.1]
+
+### Docs
+- Minimal path configuration sample: outside temperature added back, needed for the predictions.
+
 ## [1.1.0]
 
 ### Feature
