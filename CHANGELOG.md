@@ -14,6 +14,7 @@
 
 ### Docs
 - README: troubleshooting for *Module "signalk_barograph" is not available* after an update (app files of the previous version cached in the browser).
+- CONTRIBUTING: how to contribute - a human in the loop, AI use disclosed, one topic per PR, tests run.
 
 ## [1.0.0]
 Public Release
