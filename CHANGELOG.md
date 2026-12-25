@@ -2,6 +2,12 @@
 
 ## [1.1.1]
 
+### Update
+- `package-lock.json` no longer in the repository - npm does not publish it, an install resolves the newest versions within the `package.json` ranges; the release installs and tests the same way.
+
+### Deploy
+- The release stops on a high security advisory in the dependencies (`npm audit`).
+
 ### Docs
 - Minimal path configuration sample: outside temperature added back, needed for the predictions.
 
