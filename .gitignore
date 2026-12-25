@@ -41,6 +41,8 @@ build/Release
 # Dependency directories
 node_modules/
 jspm_packages/
+# no lock file: npm does not publish it - CI resolves the package.json ranges like an App Store install
+package-lock.json
 
 # TypeScript v1 declaration files
 typings/
